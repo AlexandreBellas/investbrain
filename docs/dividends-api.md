@@ -1,6 +1,6 @@
 # Dividends API
 
-Authenticated JSON API for per-symbol dividends. Same auth as the rest of `/api`: Laravel Passport bearer token (`Authorization: Bearer <token>`). No extra OAuth scope. Global `security` in `openapi.json` is `api_token`.
+Authenticated JSON API for per-symbol dividends. Same auth as the rest of `/api`: Laravel Passport bearer token (`Authorization: Bearer <token>`). No extra OAuth scope. Global `security` in `docs/openapi.json` is `api_token`.
 
 Dividends are market data shared by every holding of a symbol, not rows owned by one portfolio.
 
