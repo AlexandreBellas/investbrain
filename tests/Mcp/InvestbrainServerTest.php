@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Mcp;
 
+use App\Interfaces\MarketData\MarketDataInterface;
 use App\Mcp\Servers\InvestbrainServer;
 use App\Mcp\Tools\CreatePortfolioTool;
 use App\Mcp\Tools\CreateTransactionTool;
@@ -27,6 +28,7 @@ use App\Models\User;
 use Database\Seeders\CurrencySeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Artisan;
+use PHPUnit\Framework\Attributes\TestWith;
 use Tests\TestCase;
 
 class InvestbrainServerTest extends TestCase
@@ -341,11 +343,38 @@ class InvestbrainServerTest extends TestCase
             ->assertHasErrors();
     }
 
+    #[TestWith(['AAPL'])]
+    #[TestWith(['NOPE'])]
+    public function test_update_holding_treats_another_users_portfolio_as_not_found(string $symbol): void
+    {
+        $this->actingAs(User::factory()->create());
+        $transaction = Transaction::factory()->create(['symbol' => 'AAPL']);
+
+        InvestbrainServer::actingAs($this->user)
+            ->tool(UpdateHoldingTool::class, [
+                'portfolio_id' => $transaction->portfolio_id,
+                'symbol' => $symbol,
+                'reinvest_dividends' => true,
+            ])
+            ->assertHasErrors(['Portfolio not found.']);
+    }
+
     public function test_can_get_market_data(): void
     {
         InvestbrainServer::actingAs($this->user)
             ->tool(ShowMarketDataTool::class, ['symbol' => 'AAPL'])
             ->assertOk()
             ->assertSee('"symbol":"AAPL"');
+    }
+
+    #[TestWith(['AA PL'])]
+    #[TestWith(["AA\nPL"])]
+    public function test_market_data_rejects_malformed_symbols_without_asking_the_provider(string $symbol): void
+    {
+        $this->mock(MarketDataInterface::class)->shouldNotReceive('quote');
+
+        InvestbrainServer::actingAs($this->user)
+            ->tool(ShowMarketDataTool::class, ['symbol' => $symbol])
+            ->assertHasErrors(['This field may only contain letters, numbers and . - ^ = : / _ (no spaces).']);
     }
 }
