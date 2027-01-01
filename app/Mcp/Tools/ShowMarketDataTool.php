@@ -6,6 +6,7 @@ namespace App\Mcp\Tools;
 
 use App\Http\Resources\MarketDataResource;
 use App\Models\MarketData;
+use App\Rules\SymbolValidationRule;
 use Illuminate\Contracts\JsonSchema\JsonSchema;
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
@@ -15,15 +16,15 @@ use Laravel\Mcp\Server\Tool;
 use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
 #[Name('show-market-data')]
-#[Description('Get current market data for a ticker symbol, such as price, market cap, and dividend yield.')]
+#[Description('Get current market data for a ticker symbol, such as price, the currency it trades in, market cap, and dividend yield.')]
 #[IsReadOnly]
 class ShowMarketDataTool extends Tool
 {
     public function handle(Request $request): Response
     {
         $validated = $request->validate([
-            'symbol' => ['required', 'string'],
-        ]);
+            'symbol' => ['required', 'string', ...SymbolValidationRule::formatRules()],
+        ], SymbolValidationRule::formatMessages('symbol'));
 
         try {
             $marketData = MarketData::getMarketData($validated['symbol']);

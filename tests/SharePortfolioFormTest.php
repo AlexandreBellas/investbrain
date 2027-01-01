@@ -174,6 +174,18 @@ class SharePortfolioFormTest extends TestCase
         $this->assertNotNull($portfolio->users()->find($owner->id));
     }
 
+    public function test_full_access_member_cannot_remove_the_owner_with_a_differently_spelled_id(): void
+    {
+        [$owner, $portfolio, $member] = $this->createPortfolioWithFullAccessMember();
+
+        Livewire::actingAs($member)
+            ->test('share-portfolio-form', ['portfolio' => $portfolio])
+            ->call('deleteUser', strtoupper($owner->id), true)
+            ->assertForbidden();
+
+        $this->assertNotNull($portfolio->users()->find($owner->id));
+    }
+
     public function test_sharing_requires_a_valid_email(): void
     {
         $this->actingAs(User::factory()->create());
@@ -199,5 +211,21 @@ class SharePortfolioFormTest extends TestCase
         $portfolio->share($member->email, true);
 
         return [$owner, $portfolio, $member];
+    }
+
+    public function test_invitations_are_rate_limited(): void
+    {
+        $this->actingAs(User::factory()->create());
+        $portfolio = Portfolio::factory()->create();
+
+        $component = Livewire::test('share-portfolio-form', ['portfolio' => $portfolio]);
+        for ($i = 1; $i <= 10; $i++) {
+            $component->set('emailAddress', "friend{$i}@example.net")->call('addUser');
+        }
+
+        $component->set('emailAddress', 'one-too-many@example.net')->call('addUser');
+
+        $this->assertDatabaseMissing('users', ['email' => 'one-too-many@example.net']);
+        $this->assertCount(11, $portfolio->fresh()->users);
     }
 }

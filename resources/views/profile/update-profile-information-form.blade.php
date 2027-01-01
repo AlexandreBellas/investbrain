@@ -1,12 +1,15 @@
 <?php
 
+use App\Traits\ConfirmsPasswords;
 use Illuminate\Support\Facades\Auth;
 use Laravel\Fortify\Contracts\UpdatesUserProfileInformation;
 use Livewire\Volt\Component;
 use Livewire\WithFileUploads;
+use Illuminate\Support\Str;
 
 new class extends Component
 {
+    use ConfirmsPasswords;
     use WithFileUploads;
 
     /**
@@ -22,13 +25,6 @@ new class extends Component
      * @var mixed
      */
     public $photo;
-
-    /**
-     * Determine if the verification email was sent.
-     *
-     * @var bool
-     */
-    public $verificationLinkSent = false;
 
     /**
      * Prepare the component.
@@ -53,6 +49,13 @@ new class extends Component
     {
         $this->resetErrorBag();
 
+        // password reset links go to this address, so changing it needs the password, like changing the password does
+        if ($this->emailIsChanging() && ! $this->passwordIsConfirmed()) {
+            $this->startConfirmingPassword(md5('updateProfileInformation'));
+
+            return null;
+        }
+
         $updater->update(
             Auth::user(),
             $this->photo
@@ -70,6 +73,15 @@ new class extends Component
     }
 
     /**
+     * Determine if the submitted email differs from the user's current one.
+     */
+    protected function emailIsChanging(): bool
+    {
+        // emails are stored in lower case, so a change of case alone isn't a new address
+        return Str::lower(trim((string) ($this->state['email'] ?? ''))) !== Auth::user()->email;
+    }
+
+    /**
      * Delete user's profile photo.
      *
      * @return void
@@ -79,18 +91,6 @@ new class extends Component
         Auth::user()->deleteProfilePhoto();
 
         $this->dispatch('refresh-navigation-menu');
-    }
-
-    /**
-     * Sent the email verification.
-     *
-     * @return void
-     */
-    public function sendEmailVerification()
-    {
-        Auth::user()->sendEmailVerificationNotification();
-
-        $this->verificationLinkSent = true;
     }
 
     /**
@@ -104,6 +104,7 @@ new class extends Component
     }
 }; ?>
 
+<div>
 <x-forms.form-section submit="updateProfileInformation">
     <x-slot name="title">
         {{ __('Profile Information') }}
@@ -170,26 +171,6 @@ new class extends Component
         {{-- Email --}}
         <div class="col-span-6 sm:col-span-4">
             <x-ui.input id="email" label="{{ __('Email') }}" type="email" class="mt-1 block w-full" wire:model="state.email" error-field="email" required autocomplete="username" />
-
-            @if (
-                ! config('investbrain.self_hosted')
-                && Laravel\Fortify\Features::enabled(Laravel\Fortify\Features::emailVerification()) 
-                && ! $this->user->hasVerifiedEmail()
-            )
-                <p class="text-sm mt-2 dark:text-white">
-                    {{ __('Your email address is unverified.') }}
-
-                    <button type="button" class="underline text-sm text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-100 rounded-md focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 dark:focus:ring-offset-gray-800" wire:click.prevent="sendEmailVerification">
-                        {{ __('Click here to re-send the verification email.') }}
-                    </button>
-                </p>
-
-                @if ($this->verificationLinkSent)
-                    <p class="mt-2 font-medium text-sm text-green-600 dark:text-green-400">
-                        {{ __('A new verification link has been sent to your email address.') }}
-                    </p>
-                @endif
-            @endif
         </div>
     </x-slot>
 
@@ -203,3 +184,7 @@ new class extends Component
         </x-ui.button>
     </x-slot>
 </x-forms.form-section>
+
+{{-- Saving a new email opens this dialog, and saves again once the password is confirmed. It sits outside the form so its buttons don't submit it. --}}
+<x-forms.confirms-password wire:then="updateProfileInformation" />
+</div>
