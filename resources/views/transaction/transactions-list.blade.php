@@ -5,6 +5,7 @@ use App\Models\Transaction;
 use App\Traits\Toast;
 use Illuminate\Support\Collection;
 use Livewire\Volt\Component;
+use Livewire\Attributes\Locked;
 
 new class extends Component 
 {
@@ -17,14 +18,19 @@ new class extends Component
 
     public ?Transaction $editingTransaction;
 
+    #[Locked]
     public bool $shouldGoToHolding = true;
 
+    #[Locked]
     public bool $showPortfolio = false;
 
+    #[Locked]
     public bool $paginate = true;
 
+    #[Locked]
     public int $perPage = 5;
 
+    #[Locked]
     public int $offset = 0;
 
     protected $listeners = [
@@ -33,6 +39,20 @@ new class extends Component
     ];
 
     // methods
+    /**
+     * Livewire restores the portfolio and its transactions from the page without checking access, so check it again on every later
+     * request: a member removed from the portfolio mustn't keep reading it from a page they left open.
+     */
+    public function hydrate(): void
+    {
+        if (isset($this->portfolio)) {
+            $this->authorize('readOnly', $this->portfolio);
+        }
+
+        // the dashboard lists transactions from several portfolios
+        $this->transactions = $this->transactions->whereIn('portfolio_id', Portfolio::idsForUser(auth()->id())->pluck('portfolio_id'));
+    }
+
     public function showTransactionDialog($transactionId)
     {
         if (! auth()->user()->can('fullAccess', $this->portfolio)) {
@@ -69,7 +89,8 @@ new class extends Component
             @click="
                 if ($wire.shouldGoToHolding) {
 
-                    $wire.goToHolding(JSON.parse('{{ json_encode($transaction->only(['portfolio_id', 'symbol'])) }}'))
+                    {{-- Js::from is what @js outputs; Blade doesn't run directives inside a component's attributes --}}
+                    $wire.goToHolding({{ \Illuminate\Support\Js::from($transaction->only(['portfolio_id', 'symbol'])) }})
                     
                     return;
                 }

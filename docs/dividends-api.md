@@ -1,6 +1,6 @@
 # Dividends API
 
-Authenticated JSON API for per-symbol dividends. Same auth as the rest of `/api`: Laravel Passport bearer token (`Authorization: Bearer <token>`). No extra OAuth scope. Global `security` in `openapi.json` is `api_token`.
+Authenticated JSON API for per-symbol dividends. Same auth as the rest of `/api`: Laravel Passport bearer token (`Authorization: Bearer <token>`). No extra OAuth scope. Global `security` in `docs/openapi.json` is `api_token`.
 
 Dividends are market data shared by every holding of a symbol, not rows owned by one portfolio.
 
@@ -9,7 +9,7 @@ Base path: `/api` (self-hosted: `https://{base_url}/api`).
 ## Auth and visibility
 
 1. No token: `401`.
-2. `GET /api/dividend` lists dividends whose symbol appears on a portfolio you belong to (owner, full access, or read-only).
+2. `GET /api/dividend` lists dividends your portfolios received: one entry per portfolio, symbol, and payment date. Dividends paid while a portfolio owned no shares are left out.
 3. `GET /api/dividend/{id}` returns `404` when you do not hold that symbol, so existence is not leaked.
 4. `POST`, `PUT`, and `DELETE` require full access or ownership of a portfolio that holds the symbol. A read-only member gets `403`. A user who does not hold the symbol gets `403` on create and `404` on update or delete.
 5. Moving a dividend onto a symbol you cannot fully access returns `403` and leaves the row unchanged.
@@ -19,7 +19,7 @@ Base path: `/api` (self-hosted: `https://{base_url}/api`).
 
 | Method | Path | Success |
 | --- | --- | --- |
-| `GET` | `/api/dividend` | `200` paginated list |
+| `GET` | `/api/dividend` | `200` paginated list of dividends received |
 | `POST` | `/api/dividend` | `201` one dividend, unwrapped |
 | `GET` | `/api/dividend/{id}` | `200` one dividend, unwrapped |
 | `PUT` | `/api/dividend/{id}` | `200` one dividend, unwrapped |
@@ -93,15 +93,15 @@ Other messages use the app's short validation copy (`This field is required.`, `
 | --- | --- |
 | `page` | integer, min 1, default 1 |
 | `itemsPerPage` | integer, 1–100, default 15 |
-| `sort` | Comma-separated: `symbol`, `date`, `dividend_amount`, `source`, `created_at`, `updated_at`. Prefix `-` for descending |
-| `search` | String, max 255. Case-insensitive partial match on `symbol` |
-| `filter[symbol]` | One symbol or comma-separated symbols. Case-insensitive |
-| `filter[source]` | `sync` or `manual` |
-| `filter[date]` | Exact `Y-m-d` |
+| `sort` | Comma-separated: `date`, `symbol`, `total_received`. Prefix `-` for descending |
+| `filter[symbol]` | Exact symbol |
+| `filter[portfolio_id]` | One portfolio UUID |
+| `filter[date_from]` | `Y-m-d`. Dividends on or after this date |
+| `filter[date_to]` | `Y-m-d`. Dividends on or before this date |
 
 Unknown `sort` or `filter` names return `422` with `errors.sort` or `errors.filter`.
 
-Default order is `date` descending, then `id` ascending.
+Default order is `date` descending, then `symbol`, then `portfolio_id`.
 
 Paginated body:
 

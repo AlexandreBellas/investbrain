@@ -14,38 +14,38 @@ services:
       DB_CONNECTION: pgsql
       DB_HOST: investbrain-pgsql
       DB_PORT: 5432
-      DB_DATABASE: investbrain
-      DB_USERNAME: investbrain
-      DB_PASSWORD: investbrain
+      DB_DATABASE: ${DB_DATABASE:-investbrain}
+      DB_USERNAME: ${DB_USERNAME:-investbrain}
+      DB_PASSWORD: ${DB_PASSWORD:-investbrain}
       SESSION_DRIVER: redis
       QUEUE_CONNECTION: redis
       CACHE_STORE: redis
-      REDIS_HOST: investbrain-redis
+      REDIS_HOST: investbrain-valkey
     volumes:
       - investbrain-storage:/var/app/storage # You can use a volume... 
       # - /path/to/storage:/var/app/storage:delegated # ...or you can use a path on host
     depends_on:
       - pgsql
-      - redis
+      - valkey
     networks:
       - investbrain-network
-  redis:
-    image: redis:alpine
-    container_name: investbrain-redis
+  valkey:
+    image: valkey/valkey:9-alpine
+    container_name: investbrain-valkey
     restart: unless-stopped
     tty: true
     command:
       - --loglevel warning
     volumes:
-      - investbrain-redis:/data
+      - investbrain-valkey:/data
     networks:
-      - investbrain-network
+      investbrain-network:
+        aliases:
+          - investbrain-redis # Keeps older .env files with REDIS_HOST=investbrain-redis working
   pgsql:
     image: postgres:15-alpine
     container_name: investbrain-pgsql
     restart: unless-stopped
-    ports:
-      - "5432:5432"
     environment:
       POSTGRES_DB: ${DB_DATABASE:-investbrain}
       POSTGRES_USER: ${DB_USERNAME:-investbrain}
@@ -57,5 +57,5 @@ services:
       - investbrain-network
 volumes:
   investbrain-storage:
-  investbrain-redis:
+  investbrain-valkey:
   investbrain-pgsql:

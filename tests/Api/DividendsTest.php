@@ -47,75 +47,6 @@ class DividendsTest extends ApiTestCase
         $this->deleteJson(route('api.dividend.destroy', $id))->assertUnauthorized();
     }
 
-    public function test_lists_dividends_only_for_symbols_the_user_holds(): void
-    {
-        $this->buy($this->portfolio, 'ACME', 10, '2020-01-10');
-        Dividend::factory()->create(['symbol' => 'ACME', 'date' => '2024-01-01', 'dividend_amount' => 1]);
-        Dividend::factory()->create(['symbol' => 'GOOG', 'date' => '2024-01-01', 'dividend_amount' => 2]);
-
-        $this->actingAs($this->user)
-            ->getJson(route('api.dividend.index'))
-            ->assertOk()
-            ->assertJsonCount(1, 'data')
-            ->assertJsonPath('data.0.symbol', 'ACME')
-            ->assertJsonStructure([
-                'data' => [['id', 'symbol', 'date', 'dividend_amount', 'dividend_amount_base', 'source', 'created_at', 'updated_at']],
-                'meta' => ['current_page', 'last_page', 'total'],
-                'links' => ['first', 'last', 'prev', 'next'],
-            ]);
-    }
-
-    public function test_filters_dividends_by_symbol_ignoring_case(): void
-    {
-        $this->buy($this->portfolio, 'ACME', 1, '2020-01-10');
-        $this->buy($this->portfolio, 'GOOG', 1, '2020-01-10');
-        Dividend::factory()->create(['symbol' => 'ACME', 'date' => '2024-01-01']);
-        Dividend::factory()->create(['symbol' => 'GOOG', 'date' => '2024-01-01']);
-
-        $this->actingAs($this->user)
-            ->getJson(route('api.dividend.index', ['filter' => ['symbol' => 'acme']]))
-            ->assertOk()
-            ->assertJsonCount(1, 'data')
-            ->assertJsonPath('data.0.symbol', 'ACME');
-    }
-
-    public function test_sorts_dividends_by_amount_descending(): void
-    {
-        $this->buy($this->portfolio, 'ACME', 1, '2020-01-10');
-        Dividend::factory()->create(['symbol' => 'ACME', 'date' => '2024-01-01', 'dividend_amount' => 1]);
-        Dividend::factory()->create(['symbol' => 'ACME', 'date' => '2024-02-01', 'dividend_amount' => 3]);
-
-        $response = $this->actingAs($this->user)
-            ->getJson(route('api.dividend.index', ['sort' => '-dividend_amount']));
-
-        $response->assertOk();
-        $this->assertSame([3.0, 1.0], array_map('floatval', array_column($response->json('data'), 'dividend_amount')));
-    }
-
-    public function test_returns_422_when_sorting_by_a_column_that_is_not_sortable(): void
-    {
-        $this->actingAs($this->user)
-            ->getJson(route('api.dividend.index', ['sort' => 'symbol; DROP TABLE dividends']))
-            ->assertUnprocessable()
-            ->assertJsonValidationErrors(['sort' => 'The sort field may only contain: symbol, date, dividend_amount, source, created_at, updated_at.']);
-    }
-
-    public function test_returns_422_when_filtering_by_a_column_that_is_not_filterable(): void
-    {
-        $this->actingAs($this->user)
-            ->getJson(route('api.dividend.index', ['filter' => ['dividend_amount' => '1']]))
-            ->assertUnprocessable()
-            ->assertJsonValidationErrors(['filter' => 'The filter field may only contain: symbol, source, date.']);
-    }
-
-    public function test_returns_422_when_search_is_not_a_string(): void
-    {
-        $this->actingAs($this->user)
-            ->getJson(route('api.dividend.index', ['search' => ['ACME']]))
-            ->assertUnprocessable()
-            ->assertJsonValidationErrors(['search']);
-    }
-
     public function test_returns_422_when_items_per_page_is_above_100(): void
     {
         $this->actingAs($this->user)
@@ -620,6 +551,79 @@ class DividendsTest extends ApiTestCase
 
         $this->assertEqualsWithDelta((4 * 10) / $marketValue, $reinvested->quantity, 0.0001);
         $this->assertEqualsWithDelta(40 + ((4 * 10) / $marketValue) * 4, Holding::query()->where('symbol', 'ACME')->first()->dividends_earned, 0.01);
+    }
+
+    public function test_can_list_dividends_received(): void
+    {
+        $this->actingAs($this->user);
+        $portfolio = Portfolio::factory()->create();
+        Transaction::factory()->buy(10)->yearsAgo()->portfolio($portfolio->id)->symbol('ACME')->create();
+
+        // the fake market data provider pays 0.95, 1.89 and 2.11 a share over the last year
+        Dividend::refreshDividendData('ACME');
+
+        $response = $this->getJson(route('api.dividend.index'))
+            ->assertOk()
+            ->assertJsonPath('meta.total', 3)
+            ->assertJsonPath('data.*.dividend_amount', [2.11, 1.89, 0.95])
+            ->assertJsonPath('data.0.portfolio_id', $portfolio->id)
+            ->assertJsonPath('data.0.symbol', 'ACME')
+            ->assertJsonPath('data.0.currency', 'USD')
+            ->assertJsonPath('data.0.date', now()->subMonths(3)->toDateString())
+            ->assertJsonPath('data.0.shares_owned', 10);
+
+        $this->assertEqualsWithDelta(21.1, $response->json('data.0.total_received'), 0.0001);
+    }
+
+    public function test_dividends_paid_before_shares_were_bought_are_left_out(): void
+    {
+        $this->actingAs($this->user);
+        Transaction::factory()->buy(10)->date(now()->subMonths(4))->symbol('ACME')->create();
+
+        Dividend::refreshDividendData('ACME');
+
+        $this->getJson(route('api.dividend.index'))
+            ->assertOk()
+            ->assertJsonPath('data.*.dividend_amount', [2.11]);
+    }
+
+    public function test_can_filter_dividends_by_portfolio_symbol_and_date(): void
+    {
+        $this->actingAs($this->user);
+        $portfolio = Portfolio::factory()->create();
+        $other_portfolio = Portfolio::factory()->create();
+        Transaction::factory()->buy()->yearsAgo()->portfolio($portfolio->id)->symbol('ACME')->create();
+        Transaction::factory()->buy()->yearsAgo()->portfolio($portfolio->id)->symbol('AAPL')->create();
+        Transaction::factory()->buy()->yearsAgo()->portfolio($other_portfolio->id)->symbol('ACME')->create();
+
+        Dividend::refreshDividendData('ACME');
+        Dividend::refreshDividendData('AAPL');
+
+        $list = fn (array $filter) => $this->getJson(route('api.dividend.index', ['filter' => $filter]))->assertOk();
+
+        $list([])->assertJsonPath('meta.total', 9);
+        $list(['portfolio_id' => $portfolio->id])->assertJsonPath('meta.total', 6);
+        $list(['portfolio_id' => $portfolio->id, 'symbol' => 'AAPL'])->assertJsonPath('meta.total', 3);
+        $list(['date_from' => now()->subMonths(7)->toDateString(), 'date_to' => now()->subMonths(5)->toDateString()])
+            ->assertJsonPath('meta.total', 3)
+            ->assertJsonPath('data.0.dividend_amount', 1.89);
+    }
+
+    public function test_cannot_list_others_dividends(): void
+    {
+        $this->actingAs($this->user);
+        Transaction::factory()->buy()->yearsAgo()->symbol('ACME')->create();
+        Dividend::refreshDividendData('ACME');
+
+        $this->actingAs(User::factory()->create())
+            ->getJson(route('api.dividend.index'))
+            ->assertOk()
+            ->assertJsonCount(0, 'data');
+    }
+
+    public function test_cannot_list_dividends_when_unauthenticated(): void
+    {
+        $this->getJson(route('api.dividend.index'))->assertUnauthorized();
     }
 
     private function buy(Portfolio $portfolio, string $symbol, float $quantity, string $date): void

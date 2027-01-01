@@ -6,6 +6,7 @@ namespace App\Rules;
 
 use App\Models\Portfolio;
 use App\Models\Transaction;
+use App\Support\Quantity;
 use Illuminate\Contracts\Validation\ValidationRule;
 use Illuminate\Support\Carbon;
 
@@ -32,6 +33,8 @@ class QuantityValidationRule implements ValidationRule
         if (is_null($this->portfolio) || is_null($this->symbol) || is_null($this->transactionType) || is_null($this->date)) {
             //
             $fail(__('The quantity must not be greater than the available quantity.'));
+
+            return;
         }
 
         if ($this->transactionType == 'SELL') {
@@ -51,7 +54,7 @@ class QuantityValidationRule implements ValidationRule
 
             $maxQuantity = $purchase_qty - $sales_qty;
 
-            if (round($value, 4) > round($maxQuantity, 4)) {
+            if (Quantity::exceeds((float) $value, $maxQuantity)) {
                 $fail(__('The quantity must not be greater than the available quantity.'));
             }
         }

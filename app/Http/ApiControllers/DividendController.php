@@ -10,40 +10,35 @@ use App\Actions\Dividend\UpdateDividend;
 use App\Http\ApiControllers\Controller as ApiController;
 use App\Http\Resources\DividendResource;
 use App\Models\Dividend;
-use App\Models\Holding;
+use Illuminate\Contracts\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Http\Response;
-use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Gate;
 use Spatie\QueryBuilder\AllowedFilter;
+use Spatie\QueryBuilder\AllowedSort;
 use Spatie\QueryBuilder\QueryBuilder;
 
 class DividendController extends ApiController
 {
     public function index(Request $request): AnonymousResourceCollection
     {
-        $symbols = Holding::query()->myHoldings()->distinct()->pluck('symbol');
+        $request->validate([
+            'filter.date_from' => ['sometimes', 'date_format:Y-m-d'],
+            'filter.date_to' => ['sometimes', 'date_format:Y-m-d'],
+        ]);
 
-        $query = Dividend::query()
-            ->whereIn('symbol', $symbols)
-            ->tap($this->search($request, ['symbol']));
-
-        $dividends = QueryBuilder::for($query, $request)
+        $dividends = QueryBuilder::for(Dividend::myDividends()->with(['market_data']), $request)
             ->allowedFilters(
-                AllowedFilter::callback('symbol', function ($query, mixed $value, string $property): void {
-                    $symbols = collect(Arr::wrap($value))
-                        ->map(fn ($symbol) => strtoupper((string) $symbol))
-                        ->all();
-
-                    $query->whereIn('symbol', $symbols);
-                }),
-                AllowedFilter::exact('source'),
-                AllowedFilter::exact('date'),
+                AllowedFilter::exact('symbol', 'dividends.symbol', false),
+                AllowedFilter::exact('portfolio_id', 'transactions.portfolio_id', false),
+                AllowedFilter::callback('date_from', fn (Builder $query, string $date) => $query->whereDate('dividends.date', '>=', $date)),
+                AllowedFilter::callback('date_to', fn (Builder $query, string $date) => $query->whereDate('dividends.date', '<=', $date)),
             )
-            ->allowedSorts('symbol', 'date', 'dividend_amount', 'source', 'created_at', 'updated_at')
-            ->orderByDesc('dividends.date')
-            ->orderBy('dividends.id')
+            ->allowedSorts(AllowedSort::field('date', 'dividends.date'), AllowedSort::field('symbol', 'dividends.symbol'), 'total_received')
+            ->defaultSort(AllowedSort::field('-date', 'dividends.date'))
+            ->orderBy('dividends.symbol')
+            ->orderBy('transactions.portfolio_id')
             ->paginate($this->itemsPerPage($request))
             ->withQueryString();
 

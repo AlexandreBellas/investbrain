@@ -14,7 +14,14 @@ new class extends Component
     ];
 
     // methods
-
+    /**
+     * Livewire restores the holding from the page without checking access, so check it again on every later
+     * request: a member removed from the portfolio mustn't keep reading it from a page they left open.
+     */
+    public function hydrate(): void
+    {
+        $this->authorize('readOnly', $this->holding->portfolio);
+    }
 }; ?>
 
 <div>
@@ -23,13 +30,9 @@ new class extends Component
     <x-ui.list-item :item="$dividend" no-separator no-hover>
         <x-slot:value>
         
-            @php
-                $owned = ($dividend->purchased - $dividend->sold);
-            @endphp 
-
             {{ Number::currency($dividend->dividend_amount, $holding->market_data->currency) }}
-            x {{ $owned }}
-            = {{ Number::currency($owned * $dividend->dividend_amount, $holding->market_data->currency) }}
+            x {{ $dividend->shares_owned }}
+            = {{ Number::currency($dividend->total_received, $holding->market_data->currency) }}
 
         </x-slot:value>
         <x-slot:sub-value>

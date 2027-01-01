@@ -5,12 +5,13 @@ declare(strict_types=1);
 namespace App\Models;
 
 use App\Interfaces\MarketData\MarketDataInterface;
-use App\Models\ChatWithConversation;
 use App\Notifications\InvitedOnboardingNotification;
 use Carbon\CarbonPeriod;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\MorphOne;
+use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -29,6 +30,13 @@ class Portfolio extends Model
 
     public static ?string $owner_id = null;
 
+    /**
+     * The portfolio's totals in the signed-in user's display currency, once worked out
+     *
+     * @var array{currency: string, total_cost_basis: float, total_market_value: float, total_market_gain_dollars: float, realized_gain_dollars: float, total_dividends_earned: float}|null
+     */
+    protected ?array $totals = null;
+
     protected static function boot()
     {
         parent::boot();
@@ -45,7 +53,7 @@ class Portfolio extends Model
         'wishlist' => 'boolean',
     ];
 
-    protected $with = ['users', 'transactions'];
+    protected $with = ['users'];
 
     public function users()
     {
@@ -69,15 +77,85 @@ class Portfolio extends Model
         return $this->hasMany(DailyChange::class);
     }
 
-    public function chatWithConversation(): \Illuminate\Database\Eloquent\Relations\MorphOne
+    public function chatWithConversation(): MorphOne
     {
         return $this->morphOne(ChatWithConversation::class, 'chatable')
             ->where('user_id', auth()->id());
     }
 
-    public function scopeMyPortfolios()
+    /**
+     * Ids of the portfolios a user has access to, as a subquery
+     *
+     * Filtering on these with whereIn() looks the rows up by portfolio_id, where whereHas() would check
+     * each row of the table against the user's access in turn.
+     */
+    public static function idsForUser(?string $userId): QueryBuilder
     {
-        return $this->whereHas('users', function ($query) {
+        return DB::table('portfolio_user')
+            ->select('portfolio_user.portfolio_id')
+            ->where('portfolio_user.user_id', $userId);
+    }
+
+    /**
+     * Works out the totals of several portfolios with one query, ready for totals() to return
+     *
+     * @param  iterable<int, Portfolio>  $portfolios
+     */
+    public static function loadTotals(iterable $portfolios): void
+    {
+        $portfolios = collect($portfolios);
+
+        $holdings = $portfolios->isEmpty()
+            ? collect()
+            : Holding::query()
+                ->whereIn('holdings.portfolio_id', $portfolios->pluck('id'))
+                ->withPortfolioMetrics()
+                ->get()
+                ->groupBy('portfolio_id');
+
+        $currency = auth()->user()->getCurrency();
+
+        $portfolios->each(function (Portfolio $portfolio) use ($holdings, $currency) {
+            $metrics = $holdings->get($portfolio->id, collect());
+
+            $portfolio->totals = [
+                'currency' => $currency,
+                'total_cost_basis' => (float) $metrics->sum('total_cost_basis'),
+                'total_market_value' => (float) $metrics->sum('total_market_value'),
+                'total_market_gain_dollars' => (float) $metrics->sum('total_market_gain_dollars'),
+                'realized_gain_dollars' => (float) $metrics->sum('realized_gain_dollars'),
+                'total_dividends_earned' => (float) $metrics->sum('total_dividends_earned'),
+            ];
+        });
+    }
+
+    /**
+     * Cost basis, market value, gains and dividends across the portfolio's holdings, in the signed-in user's display currency
+     *
+     * @return array{currency: string, total_cost_basis: float, total_market_value: float, total_market_gain_dollars: float, realized_gain_dollars: float, total_dividends_earned: float}
+     */
+    public function totals(): array
+    {
+        if (is_null($this->totals)) {
+            self::loadTotals([$this]);
+        }
+
+        return $this->totals;
+    }
+
+    /**
+     * Ids of the portfolios that aren't wishlists, as a subquery
+     */
+    public static function idsWithoutWishlists(): QueryBuilder
+    {
+        return DB::table('portfolios')
+            ->select('portfolios.id')
+            ->where('portfolios.wishlist', 0);
+    }
+
+    public function scopeMyPortfolios($query)
+    {
+        return $query->whereHas('users', function ($query) {
             $query->where('user_id', auth()->user()->id);
         });
     }
@@ -93,9 +171,9 @@ class Portfolio extends Model
         });
     }
 
-    public function scopeWithoutWishlists()
+    public function scopeWithoutWishlists($query)
     {
-        return $this->where(['wishlist' => false]);
+        return $query->where(['wishlist' => false]);
     }
 
     public function setOwnerIdAttribute($value)
@@ -113,10 +191,9 @@ class Portfolio extends Model
 
     public function getOwnerAttribute()
     {
-        if (! $this->relationLoaded('user')) {
-
-            $this->load('users');
-        }
+        // always reload: the owner is attached right after the portfolio is saved, so an already
+        // loaded users relation can be missing it
+        $this->load('users');
 
         return $this->users->where('pivot.owner', true)->first();
     }
@@ -139,6 +216,7 @@ class Portfolio extends Model
     public function syncDailyChanges(): void
     {
         $holdings = $this->holdings()
+            ->with('market_data')
             ->join('transactions', function ($join) {
                 $join->on('transactions.symbol', '=', 'holdings.symbol')
                     ->where('transactions.portfolio_id', '=', $this->id);
@@ -165,7 +243,8 @@ class Portfolio extends Model
             );
 
             $daily_performance = $holding->dailyPerformance($holding->first_transaction_date, now());
-            $all_history = app(MarketDataInterface::class)->history($holding->symbol, $holding->first_transaction_date, now());
+            $all_history = MarketData::preloadedHistory($holding->symbol, $holding->first_transaction_date)
+                ?? app(MarketDataInterface::class)->history($holding->symbol, $holding->first_transaction_date, now());
 
             $holding_performance = [];
 
@@ -258,6 +337,9 @@ class Portfolio extends Model
      */
     public function share(string $email, bool $fullAccess = false): void
     {
+        // emails are stored in lower case, so look the address up the same way
+        $email = Str::lower(trim($email));
+
         $user = User::firstOrCreate([
             'email' => $email,
         ], [

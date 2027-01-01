@@ -6,6 +6,7 @@ namespace App\Models;
 
 use App\Interfaces\MarketData\MarketDataInterface;
 use App\Traits\HasMarketData;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -40,6 +41,20 @@ class Split extends Model
     public function transactions(): HasMany
     {
         return $this->hasMany(Transaction::class, 'symbol', 'symbol');
+    }
+
+    /**
+     * The splits of symbols the signed-in user had already bought when the split happened, optionally in one portfolio
+     */
+    public function scopeMySplits(Builder $query, ?string $portfolioId = null): Builder
+    {
+        return $query->whereExists(
+            fn ($transactions) => $transactions->from('transactions')
+                ->whereColumn('transactions.symbol', 'splits.symbol')
+                ->whereRaw(Transaction::dateSql('transactions.date').' <= '.Transaction::dateSql('splits.date'))
+                ->whereIn('transactions.portfolio_id', Portfolio::idsForUser(auth()->id()))
+                ->when($portfolioId, fn ($transactions) => $transactions->where('transactions.portfolio_id', $portfolioId))
+        );
     }
 
     /**
@@ -118,9 +133,7 @@ class Split extends Model
                 'portfolio_id' => $split->portfolio_id,
             ])
                 ->whereDate('transactions.date', '<', $split->date->toDateString())
-                ->selectRaw("SUM(CASE WHEN transaction_type = 'BUY' THEN quantity ELSE 0 END) -
-                            SUM(CASE WHEN transaction_type = 'SELL' THEN quantity ELSE 0 END) AS qty_owned")
-                ->value('qty_owned');
+                ->sharesOwned();
 
             if ($qty_owned > 0) {
 

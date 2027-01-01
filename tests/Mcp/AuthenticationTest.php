@@ -6,6 +6,7 @@ namespace Tests\Mcp;
 
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Env;
 use Illuminate\Support\Str;
 use Livewire\Livewire;
 use Tests\TestCase;
@@ -124,6 +125,30 @@ class AuthenticationTest extends TestCase
             ->assertUnauthorized();
     }
 
+    public function test_mcp_server_and_oauth_routes_are_unavailable_when_disabled(): void
+    {
+        // a value loaded from .env would be loaded again over this one, so it's cleared first
+        Env::getRepository()->clear('MCP_SERVER_ENABLED');
+        $_ENV['MCP_SERVER_ENABLED'] = $_SERVER['MCP_SERVER_ENABLED'] = 'false';
+
+        try {
+            $this->refreshApplication();
+        } finally {
+            unset($_ENV['MCP_SERVER_ENABLED'], $_SERVER['MCP_SERVER_ENABLED']);
+        }
+
+        $this->postJson(self::MCP_PATH, $this->initializePayload(), $this->mcpHeaders())
+            ->assertNotFound();
+
+        $this->getJson('/.well-known/oauth-protected-resource'.self::MCP_PATH)
+            ->assertNotFound();
+
+        $this->postJson('/oauth/register', [
+            'client_name' => 'Test MCP Client',
+            'redirect_uris' => [self::REDIRECT_URI],
+        ])->assertNotFound();
+    }
+
     public function test_publishes_oauth_discovery_metadata(): void
     {
         $this->getJson('/.well-known/oauth-protected-resource'.self::MCP_PATH)
@@ -151,6 +176,20 @@ class AuthenticationTest extends TestCase
             ->assertJsonPath('token_endpoint_auth_method', 'none');
 
         $this->assertDatabaseHas('oauth_clients', ['name' => 'Test MCP Client']);
+    }
+
+    public function test_client_registration_is_rate_limited(): void
+    {
+        for ($i = 0; $i < 10; $i++) {
+            $this->registerClient();
+        }
+
+        $this->postJson('/oauth/register', [
+            'client_name' => 'One Too Many',
+            'redirect_uris' => [self::REDIRECT_URI],
+        ])->assertTooManyRequests();
+
+        $this->assertDatabaseMissing('oauth_clients', ['name' => 'One Too Many']);
     }
 
     public function test_client_registration_requires_redirect_uris(): void
@@ -182,44 +221,49 @@ class AuthenticationTest extends TestCase
 
     public function test_user_can_complete_oauth_flow_and_use_mcp_server(): void
     {
-        $clientId = $this->registerClient();
-        $verifier = Str::random(64);
+        $tokens = $this->completeOAuthFlow();
 
-        $this->actingAs($this->user)
-            ->get($this->authorizationUrl($clientId, $this->codeChallenge($verifier)))
-            ->assertOk()
-            ->assertSee('Test MCP Client')
-            ->assertSee($this->user->email)
-            ->assertSee('View and manage your portfolios, transactions, and holdings');
-
-        $authToken = session('authToken');
-        $this->assertNotEmpty($authToken);
-
-        $callback = $this->post(route('passport.authorizations.approve'), ['auth_token' => $authToken])
-            ->assertRedirectContains(self::REDIRECT_URI)
-            ->headers->get('Location');
-
-        parse_str((string) parse_url($callback, PHP_URL_QUERY), $query);
-        $this->assertSame('xyz', $query['state']);
-        $this->assertNotEmpty($query['code']);
-
-        $accessToken = $this->postJson(route('passport.token'), [
-            'grant_type' => 'authorization_code',
-            'client_id' => $clientId,
-            'redirect_uri' => self::REDIRECT_URI,
-            'code' => $query['code'],
-            'code_verifier' => $verifier,
-        ])
-            ->assertOk()
-            ->assertJsonStructure(['access_token', 'refresh_token', 'expires_in'])
-            ->json('access_token');
-
-        $this->app['auth']->forgetGuards();
-
-        $this->withToken($accessToken)
+        $this->withToken($tokens['access_token'])
             ->postJson(self::MCP_PATH, $this->initializePayload(), $this->mcpHeaders())
             ->assertOk()
             ->assertJsonPath('result.serverInfo.name', 'Investbrain Server');
+    }
+
+    public function test_mcp_client_tokens_cannot_use_the_rest_api(): void
+    {
+        $tokens = $this->completeOAuthFlow();
+
+        $this->withToken($tokens['access_token'])
+            ->getJson(route('api.me'))
+            ->assertForbidden();
+
+        $this->withToken($tokens['access_token'])
+            ->postJson(route('api.export.store'))
+            ->assertForbidden();
+
+        $this->assertDatabaseCount('backup_export_jobs', 0);
+    }
+
+    public function test_mcp_client_tokens_are_short_lived_and_can_be_refreshed(): void
+    {
+        $tokens = $this->completeOAuthFlow();
+
+        // expires_in is counted from when the response is built, which can be a second after the token was made
+        $this->assertEqualsWithDelta(3600, $tokens['expires_in'], 1);
+
+        $refreshed = $this->postJson(route('passport.token'), [
+            'grant_type' => 'refresh_token',
+            'client_id' => $tokens['client_id'],
+            'refresh_token' => $tokens['refresh_token'],
+        ])
+            ->assertOk()
+            ->json();
+
+        $this->app['auth']->forgetGuards();
+
+        $this->withToken($refreshed['access_token'])
+            ->postJson(self::MCP_PATH, $this->initializePayload(), $this->mcpHeaders())
+            ->assertOk();
     }
 
     public function test_user_can_deny_the_consent_screen(): void
@@ -275,6 +319,50 @@ class AuthenticationTest extends TestCase
         ])->assertStatus(400);
 
         $this->assertDatabaseCount('oauth_access_tokens', 0);
+    }
+
+    /**
+     * Register a client, approve it on the consent screen and exchange the code for tokens.
+     *
+     * @return array{client_id: string, access_token: string, refresh_token: string, expires_in: int}
+     */
+    protected function completeOAuthFlow(): array
+    {
+        $clientId = $this->registerClient();
+        $verifier = Str::random(64);
+
+        $this->actingAs($this->user)
+            ->get($this->authorizationUrl($clientId, $this->codeChallenge($verifier)))
+            ->assertOk()
+            ->assertSee('Test MCP Client')
+            ->assertSee($this->user->email)
+            ->assertSee('View and manage your portfolios, transactions, and holdings');
+
+        $authToken = session('authToken');
+        $this->assertNotEmpty($authToken);
+
+        $callback = $this->post(route('passport.authorizations.approve'), ['auth_token' => $authToken])
+            ->assertRedirectContains(self::REDIRECT_URI)
+            ->headers->get('Location');
+
+        parse_str((string) parse_url($callback, PHP_URL_QUERY), $query);
+        $this->assertSame('xyz', $query['state']);
+        $this->assertNotEmpty($query['code']);
+
+        $tokens = $this->postJson(route('passport.token'), [
+            'grant_type' => 'authorization_code',
+            'client_id' => $clientId,
+            'redirect_uri' => self::REDIRECT_URI,
+            'code' => $query['code'],
+            'code_verifier' => $verifier,
+        ])
+            ->assertOk()
+            ->assertJsonStructure(['access_token', 'refresh_token', 'expires_in'])
+            ->json();
+
+        $this->app['auth']->forgetGuards();
+
+        return ['client_id' => $clientId, ...$tokens];
     }
 
     protected function registerClient(): string

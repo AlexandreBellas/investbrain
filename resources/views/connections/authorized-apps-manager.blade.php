@@ -4,6 +4,7 @@ use App\Traits\Toast;
 use Illuminate\Support\Facades\Auth;
 use Laravel\Passport\Passport;
 use Livewire\Volt\Component;
+use Livewire\Attributes\Locked;
 
 new class extends Component
 {
@@ -21,6 +22,7 @@ new class extends Component
      *
      * @var string|null
      */
+    #[Locked]
     public $clientIdBeingRevoked;
 
     /**
@@ -84,6 +86,12 @@ new class extends Component
             $token->revoke();
             $token->refreshToken?->revoke();
         });
+
+        // an authorization code the app hasn't exchanged yet would otherwise still get it a new token
+        Passport::authCode()->newQuery()
+            ->where('user_id', Auth::id())
+            ->where('client_id', $this->clientIdBeingRevoked)
+            ->update(['revoked' => true]);
 
         $this->confirmingRevoke = false;
 

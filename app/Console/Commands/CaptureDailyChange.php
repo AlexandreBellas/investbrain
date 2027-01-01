@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Console\Commands;
 
+use App\Jobs\EvaluatePortfolioAlertsJob;
 use App\Models\Holding;
 use App\Models\Portfolio;
 use Illuminate\Console\Command;
@@ -41,18 +42,24 @@ class CaptureDailyChange extends Command
      */
     public function handle()
     {
-        Portfolio::with('holdings.market_data')->get()->each(function ($portfolio) {
+        // the market value of every portfolio's holdings in one query, rather than one query per portfolio
+        $marketValues = Holding::query()
+            ->withPortfolioMetrics(config('investbrain.base_currency'))
+            ->get()
+            ->groupBy('portfolio_id')
+            ->map->sum('total_market_value');
+
+        Portfolio::query()->without('users')->get(['id', 'title'])->each(function ($portfolio) use ($marketValues) {
 
             $this->line('Capturing daily change for '.$portfolio->title);
 
-            $metrics = Holding::query()
-                ->portfolio($portfolio->id)
-                ->getPortfolioMetrics(config('investbrain.base_currency'));
-
             $portfolio->daily_change()->create([
                 'date' => now(),
-                'total_market_value' => $metrics->get('total_market_value'),
+                'total_market_value' => $marketValues->get($portfolio->id, 0),
             ]);
         });
+
+        // portfolio alerts are checked once per close, against the figures just captured
+        EvaluatePortfolioAlertsJob::dispatch();
     }
 }

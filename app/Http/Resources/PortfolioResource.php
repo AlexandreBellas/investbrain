@@ -16,14 +16,18 @@ class PortfolioResource extends JsonResource
      */
     public function toArray(Request $request): array
     {
+        // a portfolio always comes with its transactions and holdings, and each gives its market data currency
+        $this->resource->loadMissing(['transactions.market_data', 'holdings.market_data']);
+
         return [
             'id' => $this->id,
             'title' => $this->title,
             'notes' => $this->notes,
             'wishlist' => $this->wishlist,
             'owner' => UserResource::make($this->owner),
-            'transactions' => TransactionResource::collection($this->whenLoaded('transactions')),
-            'holdings' => HoldingResource::collection($this->whenLoaded('holdings')),
+            'totals' => $this->resource->totals(),
+            'transactions' => TransactionResource::collection($this->transactions),
+            'holdings' => HoldingResource::collection($this->holdings),
             'created_at' => $this->created_at,
             'updated_at' => $this->updated_at,
         ];

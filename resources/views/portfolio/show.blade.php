@@ -13,6 +13,14 @@
 
         </x-ui.modal>
 
+        <x-ui.modal
+            key="alert-form"
+            title="{{ __('Alert') }}"
+            box-class="max-w-2xl max-h-[90vh] overflow-y-auto!"
+        >
+            @livewire('alert-form', ['portfolioId' => $portfolio->id])
+        </x-ui.modal>
+
         <x-ui.drawer 
             key="manage-portfolio"
             title="{{ __('Manage Portfolio') }}"
@@ -46,6 +54,13 @@
             @endcan
 
             <x-ui.flex-spacer />
+
+            <x-ui.button
+                title="{{ __('Add alert') }}"
+                icon="o-bell-alert"
+                class="btn-circle btn-ghost btn-sm mr-2"
+                @click="$dispatch('new-alert'); $dispatch('open-alert-form')"
+            />
             
             @can('fullAccess', $portfolio)
             <div>
@@ -151,7 +166,7 @@
 
             </x-ui.card> --}}
 
-            @if(config('services.ai_chat_enabled'))
+            @if(\App\Support\Ai::enabled())
             @livewire('ui.ai-chat-window', [
                 'chatable' => $portfolio,
                 'suggested_prompts' => [

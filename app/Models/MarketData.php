@@ -7,8 +7,12 @@ namespace App\Models;
 use App\Actions\CopyToBaseCurrency;
 use App\Casts\BaseCurrency;
 use App\Interfaces\MarketData\MarketDataInterface;
+use App\Jobs\EvaluatePriceAlertsJob;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Pipeline;
 
 class MarketData extends Model
@@ -66,6 +70,17 @@ class MarketData extends Model
                 ])
                 ->then(fn (MarketData $market_data) => $market_data);
         });
+
+        static::saved(function (MarketData $market_data) {
+
+            // check the alerts on this symbol when its price changes
+            if (
+                ($market_data->wasRecentlyCreated || $market_data->wasChanged('market_value'))
+                && Alert::enabled()->ofType(Alert::TYPE_PRICE)->where('symbol', $market_data->symbol)->exists()
+            ) {
+                EvaluatePriceAlertsJob::dispatch($market_data->symbol);
+            }
+        });
     }
 
     public function holdings()
@@ -103,5 +118,31 @@ class MarketData extends Model
         }
 
         return $market_data;
+    }
+
+    /**
+     * Fetches a symbol's close history from a start date to today and keeps it for the rest of the day,
+     * so work that needs it later, such as the tour's sample portfolio, doesn't call the provider.
+     */
+    public static function preloadHistory(string $symbol, mixed $startDate): Collection
+    {
+        return Cache::remember(
+            self::preloadedHistoryKey($symbol, $startDate),
+            now()->endOfDay(),
+            fn () => app(MarketDataInterface::class)->history($symbol, Carbon::parse($startDate), now())
+        );
+    }
+
+    /**
+     * The close history loaded ahead of time for a symbol and start date, if there is any for today.
+     */
+    public static function preloadedHistory(string $symbol, mixed $startDate): ?Collection
+    {
+        return Cache::get(self::preloadedHistoryKey($symbol, $startDate));
+    }
+
+    private static function preloadedHistoryKey(string $symbol, mixed $startDate): string
+    {
+        return 'preloaded-history:'.$symbol.':'.Carbon::parse($startDate)->toDateString().':'.now()->toDateString();
     }
 }
